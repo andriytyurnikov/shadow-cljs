@@ -12,6 +12,7 @@
             [shadow.build.warnings :as w]
             [shadow.jvm-log :as log]
             [shadow.cljs.util :as util]
+            [clojure.data.json :as json]
             [clojure.java.io :as io])
   (:import (java.io StringWriter FileNotFoundException)
            (clojure.lang ArityException)))
@@ -146,6 +147,27 @@
         (.write w (str "\"" filename "\" was found on the classpath. Maybe this library only supports CLJ?")))
       )))
 
+(defn declared-in-package-json
+  "returns [package-name package-json-file] if the package.json next to one of the
+   js-package-dirs declares the package the require points to"
+  [require js-package-dirs]
+  (let [parts (str/split require #"/")
+        package-name (if (str/starts-with? require "@")
+                       (str/join "/" (take 2 parts))
+                       (first parts))]
+    (some
+      (fn [module-dir]
+        (try
+          (let [file (io/file (.getParentFile (.getAbsoluteFile (io/file module-dir))) "package.json")]
+            (when (.exists file)
+              (let [package-json (json/read-str (slurp file))]
+                (when (or (contains? (get package-json "dependencies") package-name)
+                          (contains? (get package-json "devDependencies") package-name))
+                  [package-name file]))))
+          (catch Exception e
+            nil)))
+      js-package-dirs)))
+
 (defmethod ex-data-format ::resolve/missing-js
   [w e {:keys [require resolved-stack js-package-dirs] :as data}]
   (write-msg w e)
@@ -166,6 +188,8 @@
                         (str/join "\n"))
                    "\n"
                    "\n"
+                   (when-some [[package-name file] (declared-in-package-json require js-package-dirs)]
+                     (str "\"" package-name "\" is declared in " (.getAbsolutePath file) " but not installed.\n\n"))
                    "See: https://shadow-cljs.github.io/docs/UsersGuide.html#npm-install\n"
                    ))))
 
