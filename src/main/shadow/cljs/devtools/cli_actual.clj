@@ -135,6 +135,10 @@
         config
         (config/load-cljs-edn!)]
 
+    ;; opt-in, only installs what package.json already declares
+    (when (get-in config [:npm-deps :install-missing])
+      (lazy-invoke 'shadow.cljs.npm-deps/install-missing config))
+
     ;; FIXME: need cleaner with-runtime logic
     ;; don't like that some actions implicitely start a server
     ;; while others don't

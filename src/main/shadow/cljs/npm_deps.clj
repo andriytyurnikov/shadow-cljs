@@ -78,6 +78,33 @@
       full-cmd
       (into install-cmd packages))))
 
+(defn run-cmd [config install-dir full-cmd]
+  (let [full-cmd
+        (if-not (:node-via-docker config)
+          full-cmd
+          (into ["docker" "run" "-i" "--rm" "-v" (str "\"" (.getAbsolutePath (io/file install-dir)) "\":/i") "-w" "/i" "node:18"] full-cmd))
+
+        ;; FIXME: replace this on windows to properly locate npm/yarn binaries instead
+        full-cmd
+        (if (str/includes? (System/getProperty "os.name") "Windows")
+          (into ["cmd" "/C"] full-cmd)
+          full-cmd)
+
+        _ (println (str "running: " (str/join " " full-cmd)))
+
+        proc
+        (-> (ProcessBuilder. (into-array full-cmd))
+            (.directory (io/file install-dir))
+            (.start))]
+
+    (-> (.getOutputStream proc)
+        (.close))
+
+    (.start (Thread. (bound-fn [] (util/pipe proc (.getInputStream proc) *out*))))
+    (.start (Thread. (bound-fn [] (util/pipe proc (.getErrorStream proc) *err*))))
+
+    (.waitFor proc)))
+
 (defn install-deps [config deps]
   (let [args
         (for [{:keys [id version]} deps]
@@ -102,37 +129,13 @@
               ["npm" "install" "--save" "--save-exact"]))
 
         full-cmd
-        (fill-packages-placeholder install-cmd args)
+        (fill-packages-placeholder install-cmd args)]
 
-        full-cmd
-        (if-not (:node-via-docker config)
-          full-cmd
-          (into ["docker" "run" "-i" "--rm" "-v" (str "\"" (.getAbsolutePath (io/file install-dir)) "\":/i") "-w" "/i" "node:18"] full-cmd))
+    (when-not (.exists install-package-json)
+      (io/make-parents install-package-json)
+      (spit install-package-json "{}"))
 
-        ;; FIXME: replace this on windows to properly locate npm/yarn binaries instead
-        full-cmd
-        (if (str/includes? (System/getProperty "os.name") "Windows")
-          (into ["cmd" "/C"] full-cmd)
-          full-cmd)
-
-        _ (when-not (.exists install-package-json)
-            (io/make-parents install-package-json)
-            (spit install-package-json "{}"))
-
-        _ (println (str "running: " (str/join " " full-cmd)))
-
-        proc
-        (-> (ProcessBuilder. (into-array full-cmd))
-            (.directory (io/file install-dir))
-            (.start))]
-
-    (-> (.getOutputStream proc)
-        (.close))
-
-    (.start (Thread. (bound-fn [] (util/pipe proc (.getInputStream proc) *out*))))
-    (.start (Thread. (bound-fn [] (util/pipe proc (.getErrorStream proc) *err*))))
-
-    (.waitFor proc)))
+    (run-cmd config install-dir full-cmd)))
 
 (comment
   (install-deps
@@ -172,6 +175,53 @@
   (or (get-in package-json ["dependencies" id])
       (get-in package-json ["devDependencies" id])
       (get-in package-json ["peerDependencies" id])))
+
+(defn find-installed
+  "node style lookup, with workspaces a package may be installed in a parent dir"
+  [install-dir id]
+  (loop [dir (.getAbsoluteFile (io/file install-dir))]
+    (when dir
+      (if (.exists (io/file dir "node_modules" id "package.json"))
+        dir
+        (recur (.getParentFile dir))))))
+
+(defn missing-packages
+  "ids declared in package.json that are not installed"
+  [install-dir package-json]
+  (->> (concat
+         (keys (get package-json "dependencies"))
+         ;; package managers skip these when NODE_ENV=production
+         (when-not (= "production" (System/getenv "NODE_ENV"))
+           (keys (get package-json "devDependencies"))))
+       (remove #(find-installed install-dir %))
+       (distinct)
+       (sort)
+       (vec)))
+
+(defn install-missing
+  "runs the package manager install when package.json declares packages that are not installed.
+   opt-in via :npm-deps {:install-missing true}, never adds packages to package.json"
+  [config]
+  (let [install-dir
+        (get-in config [:npm-deps :install-dir] ".")
+
+        missing
+        (missing-packages install-dir (read-package-json install-dir))]
+
+    (when (seq missing)
+      (println (str "declared in package.json but not installed: " (str/join ", " missing)))
+      (let [install-cmd
+            (case (guess-node-package-manager config)
+              :bun ["bun" "install"]
+              :pnpm ["pnpm" "install"]
+              :yarn ["yarn" "install"]
+              :npm ["npm" "install"])
+
+            exit
+            (run-cmd config install-dir install-cmd)]
+
+        (when-not (zero? exit)
+          (throw (ex-info (str (str/join " " install-cmd) " failed with exit code " exit) {:exit exit})))))))
 
 (defn print-deps [all]
   (doseq [{:keys [id version url]} all]

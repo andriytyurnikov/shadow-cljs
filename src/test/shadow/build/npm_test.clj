@@ -331,6 +331,21 @@
       (is (= ["./dynamic.js"] js-dynamic-imports))
       )))
 
+(deftest test-npm-deps-missing-packages
+  (is (= ["@scoped/not-installed" "not-installed"]
+         (npm-deps/missing-packages "test-env"
+           {"dependencies" {"dummy" "1.0.0"
+                            "@scoped/a" "1.0.0"
+                            "not-installed" "1.0.0"
+                            "@scoped/not-installed" "1.0.0"}})))
+
+  ;; node_modules of a parent dir counts, as with workspaces
+  (is (= ["not-installed"]
+         (npm-deps/missing-packages (io/file "test-env" "node_modules" "dep-a")
+           {"dependencies" {"dep-b" "1.0.0"
+                            "dummy" "1.0.0"
+                            "not-installed" "1.0.0"}}))))
+
 (comment
   ;; FIXME: write proper tests for these
 
