@@ -26,6 +26,7 @@
     [shadow.cljs.devtools.server.dev-http :as dev-http]
     [shadow.cljs.devtools.server.reload-classpath :as reload-classpath]
     [shadow.cljs.devtools.server.reload-npm :as reload-npm]
+    [shadow.cljs.devtools.server.npm-deps-watch :as npm-deps-watch]
     [shadow.cljs.devtools.server.build-history :as build-history]
     [shadow.cljs.devtools.server.system-bus :as system-bus]
     [shadow.cljs.devtools.server.remote-ext :as remote-ext]
@@ -484,6 +485,11 @@
                   {:depends-on [:config :system-bus :build-executor :relay :clj-runtime :clj-runtime-obj-support :cache-root :http :classpath :npm :babel :sync-db]
                    :start super/start
                    :stop super/stop}
+
+                  :npm-deps-watch
+                  {:depends-on [:config :supervisor]
+                   :start npm-deps-watch/start
+                   :stop npm-deps-watch/stop}
 
                   :relay
                   {:depends-on []

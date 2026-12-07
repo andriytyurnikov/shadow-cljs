@@ -6,6 +6,7 @@
             [clojure.data.json :as json]
             [shadow.cljs.devtools.server.util :as util]
             [shadow.cljs.devtools.config :as config]
+            [shadow.build.data :as data]
             [shadow.jvm-log :as log]))
 
 (defn dep->str [dep-id]
@@ -198,30 +199,80 @@
        (sort)
        (vec)))
 
-(defn install-missing
-  "runs the package manager install when package.json declares packages that are not installed.
-   opt-in via :npm-deps {:install-missing true}, never adds packages to package.json"
+(def stamp-files
+  ["package.json"
+   "package-lock.json"
+   "npm-shrinkwrap.json"
+   "pnpm-lock.yaml"
+   "yarn.lock"
+   "bun.lock"
+   "bun.lockb"])
+
+(defn install-stamp
+  "changes whenever package.json or a lock file does"
+  [install-dir]
+  (->> stamp-files
+       (map #(io/file install-dir %))
+       (filter #(.exists %))
+       (map #(str (.getName %) " " (data/sha1-file %)))
+       (str/join "\n")))
+
+(defonce install-lock (Object.))
+
+(defn auto-install
+  "keeps node_modules in sync with package.json. runs the package manager install when
+   declared packages are not installed, or when package.json or a lock file changed since
+   the last install done here. opt-in via :npm-deps {:auto-install true}, never adds
+   packages to package.json. returns true if it installed."
   [config]
-  (let [install-dir
-        (get-in config [:npm-deps :install-dir] ".")
+  (locking install-lock
+    (let [install-dir
+          (get-in config [:npm-deps :install-dir] ".")
 
-        missing
-        (missing-packages install-dir (read-package-json install-dir))]
+          stamp-file
+          (io/file (:cache-root config ".shadow-cljs") "npm-install-stamp")
 
-    (when (seq missing)
-      (println (str "declared in package.json but not installed: " (str/join ", " missing)))
-      (let [install-cmd
-            (case (guess-node-package-manager config)
-              :bun ["bun" "install"]
-              :pnpm ["pnpm" "install"]
-              :yarn ["yarn" "install"]
-              :npm ["npm" "install"])
+          last-stamp
+          (when (.exists stamp-file)
+            (slurp stamp-file))
 
-            exit
-            (run-cmd config install-dir install-cmd)]
+          missing
+          (missing-packages install-dir (read-package-json install-dir))
 
-        (when-not (zero? exit)
-          (throw (ex-info (str (str/join " " install-cmd) " failed with exit code " exit) {:exit exit})))))))
+          write-stamp
+          (fn []
+            (io/make-parents stamp-file)
+            (spit stamp-file (install-stamp install-dir)))]
+
+      (cond
+        (or (seq missing)
+            (and last-stamp (not= last-stamp (install-stamp install-dir))))
+        (let [install-cmd
+              (case (guess-node-package-manager config)
+                :bun ["bun" "install"]
+                :pnpm ["pnpm" "install"]
+                :yarn ["yarn" "install"]
+                :npm ["npm" "install"])]
+
+          (if (seq missing)
+            (println (str "declared in package.json but not installed: " (str/join ", " missing)))
+            (println "package.json or lock file changed since the last install"))
+
+          (let [exit (run-cmd config install-dir install-cmd)]
+            (when-not (zero? exit)
+              (throw (ex-info (str (str/join " " install-cmd) " failed with exit code " exit) {:exit exit}))))
+
+          ;; after, the install may update the lock file
+          (write-stamp)
+          true)
+
+        ;; first run, nothing to compare to
+        (not last-stamp)
+        (do (write-stamp)
+            false)
+
+        :else
+        false))))
 
 (defn print-deps [all]
   (doseq [{:keys [id version url]} all]

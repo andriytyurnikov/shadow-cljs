@@ -346,6 +346,28 @@
                             "dummy" "1.0.0"
                             "not-installed" "1.0.0"}}))))
 
+(deftest test-npm-deps-install-stamp
+  (let [dir (-> (java.nio.file.Files/createTempDirectory "npm-deps-stamp" (make-array java.nio.file.attribute.FileAttribute 0))
+                (.toFile))
+        package-json (io/file dir "package.json")
+        lock-file (io/file dir "package-lock.json")]
+    (try
+      (spit package-json "{\"dependencies\":{\"a\":\"1.0.0\"}}")
+      (let [a (npm-deps/install-stamp dir)
+            _ (spit package-json "{\"dependencies\":{\"a\":\"1.1.0\"}}")
+            b (npm-deps/install-stamp dir)
+            _ (spit lock-file "{}")
+            c (npm-deps/install-stamp dir)]
+        (is (= a (do (spit package-json "{\"dependencies\":{\"a\":\"1.0.0\"}}")
+                     (.delete lock-file)
+                     (npm-deps/install-stamp dir))))
+        (is (not= a b))
+        (is (not= b c)))
+      (finally
+        (.delete lock-file)
+        (.delete package-json)
+        (.delete dir)))))
+
 (comment
   ;; FIXME: write proper tests for these
 
